@@ -279,7 +279,7 @@ static void avt_ctrl_changed(struct avt_dev *camera, const struct v4l2_ctrl * co
 static struct v4l2_ctrl* avt_ctrl_find(struct avt_dev *camera,u32 id);
 static int avt_write_media_bus_format(struct avt_dev *camera, int code);
 static int avt_get_camera_capabilities(struct v4l2_subdev *sd);
-static int avt_update_format(struct avt_dev *camera, const struct v4l2_rect *roi, const struct avt_binning_info *info);
+static int avt_update_format(struct avt_dev *camera, struct v4l2_mbus_framefmt *frmfmt, const struct v4l2_rect *roi, struct avt_binning_info *info);
 static int __set_crop(struct avt_dev *camera, struct v4l2_rect *rect,
 	struct v4l2_mbus_framefmt *frmfmt, struct v4l2_rect *crop,
 	unsigned int which);
@@ -2075,7 +2075,8 @@ static int avt_reinit(struct avt_dev *camera)
 	avt_get_camera_capabilities(get_sd(camera));
 
 	// Re-init
-	ret = avt_update_format(camera, &camera->curr_rect, camera->curr_binning_info);
+	ret = avt_update_format(camera, avt_get_mode_fmt(camera),
+				&camera->curr_rect, camera->curr_binning_info);
 	if (ret < 0)
 	{
 		dev_err(&camera->i2c_client->dev, "%s[%d]: Error while updating format",
@@ -2182,10 +2183,10 @@ static int avt_pad_ops_get_fmt(struct v4l2_subdev *sd,
 static void avt_calc_compose(const struct avt_dev * const camera,
 			      const struct v4l2_rect * const crop,
 			      u32 *width,u32 *height,
-			      const struct avt_binning_info **info)
+			      struct avt_binning_info **info)
 {
 	const u32 type = camera->curr_binning_type;
-	const struct avt_binning_info * const infos = camera->binning_infos[type];
+	struct avt_binning_info * const infos = camera->binning_infos[type];
 	const size_t cnt = camera->binning_info_cnt[type];
 	const struct v4l2_rect * const min = &camera->min_rect;
 	const struct v4l2_rect * const max = &camera->sensor_rect;
@@ -2193,7 +2194,7 @@ static void avt_calc_compose(const struct avt_dev * const camera,
 	const bool x_changed = *width != fmt->width;
 	const bool y_changed = *height != fmt->height;
 	const bool type_changed = type != camera->curr_binning_info->type;
-	const struct avt_binning_info *best;
+	struct avt_binning_info *best;
 	struct v4l2_rect scaled_crop = *crop;
 	struct v4l2_rect binning_rect = {0};
 
@@ -2204,7 +2205,7 @@ static void avt_calc_compose(const struct avt_dev * const camera,
 		int i;
 
 		for (i = 0; i < cnt; i++) {
-			const struct avt_binning_info * const cur = &infos[i];
+			struct avt_binning_info * const cur = &infos[i];
 			const u32 s_width = camera->curr_rect.width / cur->vfact;
 			const u32 s_height = camera->curr_rect.height / cur->hfact;
 			u32 error = 0;
@@ -2249,8 +2250,9 @@ static void avt_calc_compose(const struct avt_dev * const camera,
 }
 
 static int avt_update_format(struct avt_dev *camera,
+	struct v4l2_mbus_framefmt *frmfmt,
 	const struct v4l2_rect *roi,
-	const struct avt_binning_info *info)
+	struct avt_binning_info *info)
 {
 	int ret = 0;
 	struct v4l2_ctrl *ctrl;
@@ -2275,8 +2277,22 @@ static int avt_update_format(struct avt_dev *camera,
 
 
 	ret = bcrm_write8(camera, BCRM_BINNING_SETTING_8RW, info->sel);
-	if (unlikely(ret)) 
+	if (unlikely(ret))
 		return ret;
+
+	ret = bcrm_read32(camera, BCRM_WIDTH_MAX_32R, &info->max_width);
+	if (unlikely(ret))
+		return ret;
+
+	ret = bcrm_read32(camera, BCRM_HEIGHT_MAX_32R, &info->max_height);
+	if (unlikely(ret))
+		return ret;
+
+	v4l_bound_align_image(
+		&scaled_roi.width,camera->min_rect.width,
+		info->max_width,3,
+		&scaled_roi.height,camera->min_rect.height,
+		info->max_height,3,0);
 
 	ret = bcrm_write32(camera, BCRM_IMG_WIDTH_32RW, scaled_roi.width);
 	if (unlikely(ret)) 
@@ -2321,6 +2337,9 @@ static int avt_update_format(struct avt_dev *camera,
 		__v4l2_ctrl_modify_range(ctrl, ctrl->minimum, scaled_roi.height,
 					 ctrl->step, scaled_roi.height);
 	}
+
+	frmfmt->width = scaled_roi.width;
+	frmfmt->height = scaled_roi.height;
 
 	return ret;
 }
@@ -2434,8 +2453,8 @@ static void transform_mbus_code(struct v4l2_subdev *sd,
 
 
 static int avt_try_fmt_internal(struct v4l2_subdev *sd,
-				 struct v4l2_mbus_framefmt *fmt,
-				 const struct avt_binning_info **new_binning)
+				struct v4l2_mbus_framefmt *fmt,
+				struct avt_binning_info **new_binning)
 {
 	struct avt_dev *camera = to_avt_dev(sd);
 	int i;
@@ -2605,7 +2624,7 @@ static int avt_set_fmt_internal_bcrm(struct avt_dev *camera,
 {
 	struct v4l2_subdev *sd = get_sd(camera);
 	struct v4l2_mbus_framefmt *mbus_fmt = &format->format;
-	const struct avt_binning_info *new_binning = NULL;
+	struct avt_binning_info *new_binning = NULL;
 	int ret = 0;
 
 	if (mbus_fmt->code == MEDIA_BUS_FMT_CUSTOM) {
@@ -2621,7 +2640,9 @@ static int avt_set_fmt_internal_bcrm(struct avt_dev *camera,
 
 	if (format->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
 		if (new_binning != camera->curr_binning_info) {
-			ret = avt_update_format(camera, &camera->curr_rect, new_binning);
+			ret = avt_update_format(camera, mbus_fmt,
+						&camera->curr_rect,
+						new_binning);
 			if (ret < 0)
 				goto out;
 		}
@@ -3163,7 +3184,7 @@ static void avt_ctrl_changed(struct avt_dev *camera,
 		break;
 	}
 	case AVT_CID_BINNING_SELECTOR: {
-		const struct avt_binning_info *info;
+		struct avt_binning_info *info;
 		struct v4l2_ctrl *binning_mode_ctrl;
 		struct v4l2_mbus_framefmt *fmt = avt_get_mode_fmt(camera);
 		u32 width = fmt->width;
@@ -3565,8 +3586,8 @@ static int return_from_power_save(struct avt_dev *camera,
 		return ret;
 	}
 
-	ret = avt_update_format(camera, &camera->curr_rect,
-				camera->curr_binning_info);
+	ret = avt_update_format(camera, avt_get_mode_fmt(camera),
+				&camera->curr_rect, camera->curr_binning_info);
 	if (ret) {
 		avt_err(get_sd(camera), "update format failed\n");
 		return ret;			
@@ -4326,7 +4347,7 @@ static int avt_pad_ops_enum_frame_interval(
 	bool is_auto = camera->framerate_auto;
 	u32 width = fie->width;
 	u32 height = fie->height;
-	const struct avt_binning_info *new_binning;
+	struct avt_binning_info *new_binning;
 	u64 framerate;
 	int ret;
 
@@ -5000,7 +5021,7 @@ static int avt_set_compose(struct avt_dev *camera,
 {
 	int ret = 0;
 	struct v4l2_mbus_framefmt *frmfmt;
-	const struct avt_binning_info *info;
+	struct avt_binning_info *info;
 	const struct v4l2_rect *crop;
 
 	crop = avt_get_pad_crop(camera, sd_state, sel->pad, sel->which);
@@ -5012,14 +5033,14 @@ static int avt_set_compose(struct avt_dev *camera,
 	avt_calc_compose(camera,crop,&sel->r.width,&sel->r.height,&info);
 
 	if (sel->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
-		ret = avt_update_format(camera, crop, info);
+		ret = avt_update_format(camera, frmfmt, crop, info);
 		if (ret < 0)
 			goto exit;
 	}
 
-	frmfmt->width = sel->r.width;
-	frmfmt->height = sel->r.height;
-		
+	sel->r.width = frmfmt->width;
+	sel->r.height = frmfmt->height;
+
 exit: 
 	return ret;
 }
@@ -5031,7 +5052,7 @@ static int __set_crop(struct avt_dev *camera, struct v4l2_rect *rect,
 	
 	const struct v4l2_rect *min = &camera->min_rect;
 	const struct v4l2_rect *max = &camera->max_rect;
-	const struct avt_binning_info *info;
+	struct avt_binning_info *info;
 	u32 width = max->width, height = max->height;
 
 	v4l_bound_align_image(&rect->width, min->width, max->width,3,
@@ -5043,13 +5064,10 @@ static int __set_crop(struct avt_dev *camera, struct v4l2_rect *rect,
 
 	if (which == V4L2_SUBDEV_FORMAT_ACTIVE) {
 		int ret;
-		ret = avt_update_format(camera, rect, info);
+		ret = avt_update_format(camera, frmfmt, rect, info);
 		if (ret < 0)
 			return ret;
 	}
-
-	frmfmt->width = width;
-	frmfmt->height = height;
 
 	*crop = *rect;
 
