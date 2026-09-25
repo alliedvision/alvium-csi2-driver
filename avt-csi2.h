@@ -941,7 +941,7 @@ struct avt_dev
 	struct avt_binning_info *binning_infos[AVT_BINNING_TYPE_CNT];
 	size_t binning_info_cnt[AVT_BINNING_TYPE_CNT];
 	u32 curr_binning_type;
-	const struct avt_binning_info *curr_binning_info;
+	struct avt_binning_info *curr_binning_info;
 
 	struct v4l2_rect sensor_rect;
 
