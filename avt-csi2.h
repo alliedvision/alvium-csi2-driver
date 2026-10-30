@@ -895,6 +895,10 @@ struct avt_dev
 	struct v4l2_rect max_rect;
 	struct v4l2_rect min_rect;
 	struct v4l2_rect curr_rect;
+	u32 width_align;
+	u32 height_align;
+	u32 offset_x_align;
+	u32 offset_y_align;
 
 	int pending_hardtreset_request;
 	int pending_softreset_request;
