@@ -2073,7 +2073,11 @@ static int avt_reinit(struct avt_dev *camera)
 	int ret;
 
 	// Re-read and configure MIPI configuration
-	avt_get_camera_capabilities(get_sd(camera));
+	ret = avt_get_camera_capabilities(get_sd(camera));
+	if (ret < 0) {
+		dev_err(&camera->i2c_client->dev, "failed to read capabilies\n");
+		return ret;
+	}
 
 	// Re-init
 	ret = avt_update_format(camera, avt_get_mode_fmt(camera),
@@ -5375,7 +5379,7 @@ static int avt_get_camera_capabilities(struct v4l2_subdev *sd)
 	}
 
 	if (!is_power_of_2(temp)) {
-		avt_warn(sd, "width increment %u not a power of \n", temp);
+		avt_warn(sd, "width increment %u not a power of 2\n", temp);
 		temp = 1;
 	}
 
