@@ -2236,9 +2236,9 @@ static void avt_calc_compose(const struct avt_dev * const camera,
 	v4l2_rect_scale(&scaled_crop,max,&binning_rect);
 
 	v4l_bound_align_image(&scaled_crop.width,min->width,
-			      binning_rect.width,3,
+			      binning_rect.width, camera->width_align,
 			      &scaled_crop.height,min->height,
-			      binning_rect.height,3,0);
+			      binning_rect.height, camera->height_align, 0);
 
 	*width = scaled_crop.width;
 	*height = scaled_crop.height;
@@ -2267,9 +2267,9 @@ static int avt_update_format(struct avt_dev *camera,
 
 	v4l_bound_align_image(
 		&scaled_roi.width,camera->min_rect.width,
-		binning_rect.width,3,
+		binning_rect.width, camera->width_align,
 		&scaled_roi.height,camera->min_rect.height,
-		binning_rect.height,3,0);
+		binning_rect.height, camera->height_align, 0);
 	
 	camera->curr_binning_info = info;
 
@@ -2291,9 +2291,9 @@ static int avt_update_format(struct avt_dev *camera,
 
 	v4l_bound_align_image(
 		&scaled_roi.width,camera->min_rect.width,
-		info->max_width,3,
+		info->max_width, camera->width_align,
 		&scaled_roi.height,camera->min_rect.height,
-		info->max_height,3,0);
+		info->max_height, camera->height_align, 0);
 
 	ret = bcrm_write32(camera, BCRM_IMG_WIDTH_32RW, scaled_roi.width);
 	if (unlikely(ret)) 
@@ -4315,9 +4315,9 @@ static int avt_pad_ops_enum_frame_size(struct v4l2_subdev *sd,
 	v4l2_rect_scale(&scaled_crop,max,&binning_rect);
 
 	v4l_bound_align_image(&scaled_crop.width,min->width,
-			      binning_rect.width,3,
+			      binning_rect.width, camera->width_align,
 			      &scaled_crop.height,min->height,
-			      binning_rect.height,3,0);
+			      binning_rect.height, camera->height_align, 0);
 
 
 	fse->min_width = scaled_crop.width;
@@ -4688,9 +4688,9 @@ static int avt_video_ops_s_stream(struct v4l2_subdev *sd, int enable)
 
 
 		v4l_bound_align_image(&crop_rect.width,camera->min_rect.width,
-				      binning_rect.width,3,
+				      binning_rect.width, camera->width_align,
 				      &crop_rect.height,camera->min_rect.height,
-				      binning_rect.height,3,0);
+				      binning_rect.height, camera->height_align, 0);
 
 		if (!avt_trigger_mode_enabled(camera)) {
 			ret = write_framerate(camera);
@@ -5600,9 +5600,9 @@ static int avt_query_binning(struct avt_dev *camera)
 			info.max_height = sensor_rect->height / setting->vfact;
 
 			v4l_bound_align_image(&info.max_width,0,
-					      info.max_width,3,
+					      info.max_width, camera->width_align,
 					      &info.max_height,0,
-					      info.max_height,3,0);
+					      info.max_height, camera->height_align, 0);
 
 
 			if (setting->type == NONE) {
