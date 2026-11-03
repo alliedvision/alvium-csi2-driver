@@ -61,6 +61,7 @@
 #include <media/v4l2-subdev.h>
 #include <media/v4l2-rect.h>
 #include <linux/lcm.h>
+#include <linux/log2.h>
 #include <linux/crc32.h>
 #include <linux/kthread.h>
 #include <linux/semaphore.h>
@@ -2072,7 +2073,11 @@ static int avt_reinit(struct avt_dev *camera)
 	int ret;
 
 	// Re-read and configure MIPI configuration
-	avt_get_camera_capabilities(get_sd(camera));
+	ret = avt_get_camera_capabilities(get_sd(camera));
+	if (ret < 0) {
+		dev_err(&camera->i2c_client->dev, "failed to read capabilies\n");
+		return ret;
+	}
 
 	// Re-init
 	ret = avt_update_format(camera, avt_get_mode_fmt(camera),
@@ -2235,9 +2240,9 @@ static void avt_calc_compose(const struct avt_dev * const camera,
 	v4l2_rect_scale(&scaled_crop,max,&binning_rect);
 
 	v4l_bound_align_image(&scaled_crop.width,min->width,
-			      binning_rect.width,3,
+			      binning_rect.width, camera->width_align,
 			      &scaled_crop.height,min->height,
-			      binning_rect.height,3,0);
+			      binning_rect.height, camera->height_align, 0);
 
 	*width = scaled_crop.width;
 	*height = scaled_crop.height;
@@ -2266,9 +2271,9 @@ static int avt_update_format(struct avt_dev *camera,
 
 	v4l_bound_align_image(
 		&scaled_roi.width,camera->min_rect.width,
-		binning_rect.width,3,
+		binning_rect.width, camera->width_align,
 		&scaled_roi.height,camera->min_rect.height,
-		binning_rect.height,3,0);
+		binning_rect.height, camera->height_align, 0);
 	
 	camera->curr_binning_info = info;
 
@@ -2290,9 +2295,9 @@ static int avt_update_format(struct avt_dev *camera,
 
 	v4l_bound_align_image(
 		&scaled_roi.width,camera->min_rect.width,
-		info->max_width,3,
+		info->max_width, camera->width_align,
 		&scaled_roi.height,camera->min_rect.height,
-		info->max_height,3,0);
+		info->max_height, camera->height_align, 0);
 
 	ret = bcrm_write32(camera, BCRM_IMG_WIDTH_32RW, scaled_roi.width);
 	if (unlikely(ret)) 
@@ -4314,9 +4319,9 @@ static int avt_pad_ops_enum_frame_size(struct v4l2_subdev *sd,
 	v4l2_rect_scale(&scaled_crop,max,&binning_rect);
 
 	v4l_bound_align_image(&scaled_crop.width,min->width,
-			      binning_rect.width,3,
+			      binning_rect.width, camera->width_align,
 			      &scaled_crop.height,min->height,
-			      binning_rect.height,3,0);
+			      binning_rect.height, camera->height_align, 0);
 
 
 	fse->min_width = scaled_crop.width;
@@ -4687,9 +4692,9 @@ static int avt_video_ops_s_stream(struct v4l2_subdev *sd, int enable)
 
 
 		v4l_bound_align_image(&crop_rect.width,camera->min_rect.width,
-				      binning_rect.width,3,
+				      binning_rect.width, camera->width_align,
 				      &crop_rect.height,camera->min_rect.height,
-				      binning_rect.height,3,0);
+				      binning_rect.height, camera->height_align, 0);
 
 		if (!avt_trigger_mode_enabled(camera)) {
 			ret = write_framerate(camera);
@@ -5053,10 +5058,26 @@ static int __set_crop(struct avt_dev *camera, struct v4l2_rect *rect,
 	const struct v4l2_rect *min = &camera->min_rect;
 	const struct v4l2_rect *max = &camera->max_rect;
 	struct avt_binning_info *info;
-	u32 width = max->width, height = max->height;
+	u32 left = max_t(s32, 0, rect->left);
+	u32 top = max_t(s32, 0, rect->top);
+	u32 width = max->width;
+	u32 height = max->height;
+	u32 offset_x_max;
+	u32 offset_y_max;
 
-	v4l_bound_align_image(&rect->width, min->width, max->width,3,
-			      &rect->height, min->height, max->height,3,0);
+	v4l_bound_align_image(&rect->width, min->width, max->width, 
+			      camera->width_align,
+			      &rect->height, min->height, max->height,
+			      camera->height_align, 0);
+
+	offset_x_max = max->width - rect->width;
+	offset_y_max = max->height - rect->height;
+
+	v4l_bound_align_image(&left, 0, offset_x_max,camera->offset_x_align,
+			      &top, 0, offset_y_max, camera->offset_y_align, 0);
+
+	rect->left = left;
+	rect->top = top;
 
 	v4l2_rect_map_inside(rect, max);
 
@@ -5349,24 +5370,78 @@ static int avt_get_camera_capabilities(struct v4l2_subdev *sd)
 		// goto err_out;
 	}
 
+	avt_dbg(sd, "BCRM_IMG_HEIGHT_MAX_32R %u", camera->max_rect.height);
+
+	ret = bcrm_read32(camera, BCRM_IMG_WIDTH_INC_32R, &temp);
+	if (ret) {
+		avt_err(sd, "failed to read width increment\n");
+		return ret;
+	}
+
+	if (!is_power_of_2(temp)) {
+		avt_warn(sd, "width increment %u not a power of 2\n", temp);
+		temp = 1;
+	}
+
+	camera->width_align = ilog2(temp);
+
+	ret = bcrm_read32(camera, BCRM_IMG_HEIGHT_INC_32R, &temp);
+	if (ret) {
+		avt_err(sd, "failed to read height increment\n");
+		return ret;
+	}
+
+	if (!is_power_of_2(temp)) {
+		avt_warn(sd, "height increment %u not a power of 2\n", temp);
+		temp = 1;
+	}
+
+	camera->height_align = ilog2(temp);
+
+	ret = bcrm_read32(camera, BCRM_IMG_OFFSET_X_INC_32R, &temp);
+	if (ret) {
+		avt_err(sd, "failed to read offset x increment\n");
+		return ret;
+	}
+
+	if (!is_power_of_2(temp)) {
+		avt_warn(sd, "offset x increment %u not a power of 2\n", temp);
+		temp = 1;
+	}
+
+	camera->offset_x_align = ilog2(temp);
+
+	ret = bcrm_read32(camera, BCRM_IMG_OFFSET_Y_INC_32R, &temp);
+	if (ret) {
+		avt_err(sd, "failed to read offset y increment\n");
+		return ret;
+	}
+
+	if (!is_power_of_2(temp)) {
+		avt_warn(sd, "offset y increment %u not a power of 2\n", temp);
+		temp = 1;
+	}
+
+	camera->offset_y_align = ilog2(temp);
+
 	ret = device_property_read_u32(&camera->i2c_client->dev,"avt,max-width",
-				 &temp);
+		&temp);
 
 	if (ret == 0)
 	{
 		if (camera->max_rect.width > temp)
-			camera->max_rect.width = temp;
+			camera->max_rect.width =
+				ALIGN_DOWN(temp, 1 << camera->width_align);
 	}
 
 	ret = device_property_read_u32(&camera->i2c_client->dev,"avt,max-height",
-				 &temp);
+		&temp);
 	if (ret == 0)
 	{
 		if (camera->max_rect.height > temp)
-			camera->max_rect.height = temp;
+			camera->max_rect.height =
+				ALIGN_DOWN(temp, 1 << camera->height_align);
 	}
-
-	avt_dbg(sd, "BCRM_IMG_HEIGHT_MAX_32R %u", camera->max_rect.height);
 
 	ret = bcrm_read64(camera, BCRM_GAIN_MIN_64R, &value64);
 
@@ -5529,9 +5604,9 @@ static int avt_query_binning(struct avt_dev *camera)
 			info.max_height = sensor_rect->height / setting->vfact;
 
 			v4l_bound_align_image(&info.max_width,0,
-					      info.max_width,3,
+					      info.max_width, camera->width_align,
 					      &info.max_height,0,
-					      info.max_height,3,0);
+					      info.max_height, camera->height_align, 0);
 
 
 			if (setting->type == NONE) {
