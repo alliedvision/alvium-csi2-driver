@@ -2918,7 +2918,7 @@ static inline int avt_trigger_mode_enabled(struct avt_dev *camera)
 			avt_ctrl_find(camera, AVT_CID_TRIGGER_MODE);
 	
 	if (trigger_mode_ctrl) {
-		return trigger_mode_ctrl->val != 0;
+		return trigger_mode_ctrl->cur.val != 0;
 	}
 
 	ret = bcrm_read8(camera, BCRM_FRAME_START_TRIGGER_MODE_8RW, &tmp);
@@ -3021,8 +3021,10 @@ static void __reverse_xy_roi_change(struct avt_dev *camera, int id)
 			return;
 		
 		// Override width if set to maximum
-		if (r.width == camera->max_rect.width)
+		if (r.width == camera->max_rect.width) {
 			r.width = val;
+			camera->curr_binning_info->max_width = val;
+		}			
 
 		camera->max_rect.width = val;
 	} else if (id == V4L2_CID_VFLIP) {
@@ -3032,8 +3034,11 @@ static void __reverse_xy_roi_change(struct avt_dev *camera, int id)
 			return;
 		
 		// Override height if set to maximum
-		if (r.height == camera->max_rect.height)
+		if (r.height == camera->max_rect.height) {
 			r.height = val;
+			camera->curr_binning_info->max_height = val;
+		}
+			
 		
 		camera->max_rect.height = val;
 	}
@@ -3265,13 +3270,6 @@ static void avt_ctrl_changed(struct avt_dev *camera,
 	case V4L2_CID_VFLIP:
 		__reverse_xy_changed(camera, ctrl);
 		break;
-
-	{
-		
-		break;
-
-	}
-
 	default:
 		break;
 	}
